@@ -32,54 +32,50 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
 # --- DATABASE LOGIC ---
 def init_bulk_tables():
-    conn = get_db()
+    with get_db() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS bulk_runs (
+                id SERIAL PRIMARY KEY,
+                template_name TEXT,
+                filename TEXT,
+                started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
 
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS bulk_runs (
-            id SERIAL PRIMARY KEY,
-            template_name TEXT,
-            filename TEXT,
-            started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS bulk_run_recipients (
+                id SERIAL PRIMARY KEY,
+                bulk_run_id INTEGER,
+                row_number INTEGER,
+                phone TEXT,
+                status TEXT,
+                error TEXT,
+                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
 
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS bulk_run_recipients (
-            id SERIAL PRIMARY KEY,
-            bulk_run_id INTEGER,
-            row_number INTEGER,
-            phone TEXT,
-            status TEXT,
-            error TEXT,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    conn.commit()
-    conn.close()
+        conn.commit()
 
 
 def init_db():
-    conn = get_db()
-    conn.execute('''CREATE TABLE IF NOT EXISTS messages
-                 (id SERIAL PRIMARY KEY,
-                  sender_phone TEXT,
-                  message_body TEXT,
-                  msg_type TEXT, -- 'received', 'sent', 'log'
-                  chat_with TEXT, -- The phone number this message belongs to
-                  timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
-    conn.commit()
-    conn.close()
+    with get_db() as conn:
+        conn.execute('''CREATE TABLE IF NOT EXISTS messages
+                     (id SERIAL PRIMARY KEY,
+                      sender_phone TEXT,
+                      message_body TEXT,
+                      msg_type TEXT, -- 'received', 'sent', 'log'
+                      chat_with TEXT, -- The phone number this message belongs to
+                      timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
+        conn.commit()
 
 init_db()
 init_bulk_tables()
 
 def save_msg(sender, body, mtype, chat_with):
-    conn = get_db()
-    conn.execute("INSERT INTO messages (sender_phone, message_body, msg_type, chat_with) VALUES (%s, %s, %s, %s)",
-                 (sender, body, mtype, chat_with))
-    conn.commit()
-    conn.close()
+    with get_db() as conn:
+        conn.execute("INSERT INTO messages (sender_phone, message_body, msg_type, chat_with) VALUES (%s, %s, %s, %s)",
+                     (sender, body, mtype, chat_with))
+        conn.commit()
 
 # --- WEBHOOK ---
 @app.route("/webhook", methods=["GET", "POST"])
@@ -103,23 +99,21 @@ def webhook():
 # --- API ROUTES ---
 @app.route("/api/contacts")
 def get_contacts():
-    conn = get_db()
     # Get unique phone numbers excluding system logs
-    rows = conn.execute("""
-        SELECT chat_with, MAX(timestamp) AS last_ts
-        FROM messages
-        WHERE chat_with NOT LIKE 'SYSTEM%'
-        GROUP BY chat_with
-        ORDER BY last_ts DESC
-    """).fetchall()
-    conn.close()
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT chat_with, MAX(timestamp) AS last_ts
+            FROM messages
+            WHERE chat_with NOT LIKE 'SYSTEM%'
+            GROUP BY chat_with
+            ORDER BY last_ts DESC
+        """).fetchall()
     return jsonify([row['chat_with'] for row in rows])
 
 @app.route("/api/messages/<phone>")
 def get_chat(phone):
-    conn = get_db()
-    rows = conn.execute("SELECT * FROM messages WHERE chat_with = %s ORDER BY timestamp ASC", (phone,)).fetchall()
-    conn.close()
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM messages WHERE chat_with = %s ORDER BY timestamp ASC", (phone,)).fetchall()
     return jsonify([dict(r) for r in rows])
 
 @app.route("/reply", methods=["POST"])
@@ -250,15 +244,13 @@ def confirm_bulk():
     filename = data["filename"]
     rows = data["rows"]
 
-    conn = get_db()
-    cur = conn.execute(
-        "INSERT INTO bulk_runs (template_name, filename) VALUES (%s, %s) RETURNING id",
-        (template_name, filename)
-    )
-
-    bulk_run_id = cur.fetchone()["id"]
-    conn.commit()
-    conn.close()
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO bulk_runs (template_name, filename) VALUES (%s, %s) RETURNING id",
+            (template_name, filename)
+        )
+        bulk_run_id = cur.fetchone()["id"]
+        conn.commit()
 
 
     threading.Thread(target=lambda: send_bulk_messages_from_rows(
@@ -272,18 +264,16 @@ def confirm_bulk():
     return jsonify({"status": "Bulk sending started"})
 @app.route("/api/bulk-runs")
 def get_bulk_runs():
-    conn = get_db()
-    rows = conn.execute("SELECT * FROM bulk_runs ORDER BY started_at DESC").fetchall()
-    conn.close()
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM bulk_runs ORDER BY started_at DESC").fetchall()
     return jsonify([dict(r) for r in rows])
 @app.route("/api/bulk-runs/<int:run_id>")
 def get_bulk_run_details(run_id):
-    conn = get_db()
-    rows = conn.execute(
-        "SELECT * FROM bulk_run_recipients WHERE bulk_run_id = %s",
-        (run_id,)
-    ).fetchall()
-    conn.close()
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM bulk_run_recipients WHERE bulk_run_id = %s",
+            (run_id,)
+        ).fetchall()
     return jsonify([dict(r) for r in rows])
 
 

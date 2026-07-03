@@ -243,58 +243,55 @@ def send_bulk_messages_from_rows(
     image_id = template["image_id"]
     has_header_image = bool(image_id)
 
-    conn = get_db()
+    with get_db() as conn:
+        for r in rows:
+            phone = r["phone"]
+            row_num = r["row_number"]
 
-    for r in rows:
-        phone = r["phone"]
-        row_num = r["row_number"]
+            if not phone:
+                log_callback(f"[SKIP] Row {row_num} — invalid phone")
+                continue
 
-        if not phone:
-            log_callback(f"[SKIP] Row {row_num} — invalid phone")
-            continue
-
-        payload = {
-            "messaging_product": "whatsapp",
-            "to": phone,
-            "type": "template",
-            "template": {
-                "name": template_name,
-                "language": {"code": "en"}
+            payload = {
+                "messaging_product": "whatsapp",
+                "to": phone,
+                "type": "template",
+                "template": {
+                    "name": template_name,
+                    "language": {"code": "en"}
+                }
             }
-        }
 
-        if has_header_image:
-            payload["template"]["components"] = [{
-                "type": "header",
-                "parameters": [{
-                    "type": "image",
-                    "image": {"id": image_id}
+            if has_header_image:
+                payload["template"]["components"] = [{
+                    "type": "header",
+                    "parameters": [{
+                        "type": "image",
+                        "image": {"id": image_id}
+                    }]
                 }]
-            }]
 
-        try:
-            send_message(payload)
-            log_callback(f"[OK] Sent to {phone}")
-            conn.execute(
-                """
-                INSERT INTO bulk_run_recipients
-                (bulk_run_id, row_number, phone, status)
-                VALUES (%s, %s, %s, %s)
-                """,
-                (bulk_run_id, row_num, phone, "sent")
-            )
-            conn.commit()
+            try:
+                send_message(payload)
+                log_callback(f"[OK] Sent to {phone}")
+                conn.execute(
+                    """
+                    INSERT INTO bulk_run_recipients
+                    (bulk_run_id, row_number, phone, status)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (bulk_run_id, row_num, phone, "sent")
+                )
+                conn.commit()
 
-        except Exception as e:
-            log_callback(f"[FAIL] {phone} — {e}")
-            conn.execute(
-                """
-                INSERT INTO bulk_run_recipients
-                (bulk_run_id, row_number, phone, status, error)
-                VALUES (%s, %s, %s, %s, %s)
-                """,
-                (bulk_run_id, row_num, phone, "failed", str(e))
-            )
-            conn.commit()
-
-    conn.close()
+            except Exception as e:
+                log_callback(f"[FAIL] {phone} — {e}")
+                conn.execute(
+                    """
+                    INSERT INTO bulk_run_recipients
+                    (bulk_run_id, row_number, phone, status, error)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (bulk_run_id, row_num, phone, "failed", str(e))
+                )
+                conn.commit()

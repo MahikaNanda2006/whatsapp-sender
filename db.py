@@ -8,13 +8,19 @@ DATABASE_URL = os.environ.get("DATABASE_URL")
 
 # Capped at 5 connections so this process can never exhaust the free-tier
 # Postgres connection limit, even if a call site forgets to close a conn.
-_pool = psycopg2.pool.SimpleConnectionPool(
+# Threaded variant because bulk sends run in a background thread
+# (see confirm_bulk in inbox_app.py) concurrently with request handling.
+_pool = psycopg2.pool.ThreadedConnectionPool(
     1, 5, dsn=DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor
 )
 
 
 class ConnWrapper:
-    """Thin wrapper so call sites can keep using conn.execute(...)/conn.commit() like sqlite3."""
+    """Thin wrapper so call sites can keep using conn.execute(...)/conn.commit() like sqlite3.
+
+    Use as a context manager (`with get_db() as conn:`) so the connection is
+    always returned to the pool, even if a query raises.
+    """
 
     def __init__(self, conn):
         self._conn = conn
@@ -33,6 +39,12 @@ class ConnWrapper:
         # in an aborted transaction.
         self._conn.rollback()
         _pool.putconn(self._conn)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
 
 
 def get_db():
