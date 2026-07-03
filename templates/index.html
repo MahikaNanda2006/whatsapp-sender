@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>WhatsApp Suite 2026</title>
+    <style>
+        :root { --wa-dark: #075e54; --wa-light: #25d366; --wa-bg: #e5ddd5; }
+        body { font-family: 'Segoe UI', sans-serif; margin: 0; display: flex; height: 100vh; background: #f0f2f5; }
+        
+        /* Sidebar Styles */
+        #sidebar { width: 300px; background: white; border-right: 1px solid #ddd; display: flex; flex-direction: column; }
+        #sb-header { background: #f0f2f5; padding: 15px; border-bottom: 1px solid #ddd; }
+        #contact-list { flex: 1; overflow-y: auto; }
+        .contact-item { padding: 15px; border-bottom: 1px solid #eee; cursor: pointer; transition: 0.2s; }
+        .contact-item:hover { background: #f5f5f5; }
+        .contact-item.active { background: #ebebeb; border-left: 5px solid var(--wa-dark); }
+
+        /* Main Chat Area */
+        #main { flex: 1; display: flex; flex-direction: column; background: var(--wa-bg); }
+        #chat-header { background: #ededed; padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #ddd; }
+        #chat-window { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; }
+        
+        .bubble { margin: 5px 0; padding: 8px 12px; border-radius: 8px; max-width: 70%; font-size: 14px; position: relative; }
+        .received { background: white; align-self: flex-start; }
+        .sent { background: #dcf8c6; align-self: flex-end; }
+        
+        #input-bar { background: #f0f2f5; padding: 10px; display: flex; gap: 10px; }
+        input[type="text"] { flex: 1; padding: 10px; border: 1px solid #ddd; border-radius: 20px; outline: none; }
+        
+        /* Modal Styles */
+        #bulk-modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 100; justify-content: center; align-items: center; }
+        .modal-content { background: white; padding: 25px; border-radius: 10px; width: 400px; display: flex; flex-direction: column; gap: 10px; }
+        .btn { padding: 10px 15px; border: none; border-radius: 5px; color: white; cursor: pointer; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div id="sidebar">
+    <div id="sb-header">
+        <button class="btn" style="background: var(--wa-dark); width: 100%;" onclick="toggleModal(true)">🚀 Bulk Send Options</button>
+        <button class="btn" style="background:#444; width:100%; margin-top:10px;"
+        onclick="toggleTemplateModal(true)">
+    ➕ Add Template
+</button>
+<button class="btn" style="background:#222; width:100%; margin-top:10px;"
+onclick="openManager()">
+🗂 Manage Templates
+</button>
+<button class="btn" style="background:#555; width:100%; margin-top:10px;"
+onclick="openBulkHistory()">
+📜 Bulk History
+</button>
+
+
+    </div>
+    <div id="contact-list"></div>
+</div>
+
+<div id="main">
+    <div id="chat-header">
+    <strong id="active-contact-name">Select a contact</strong>
+    <button class="btn"
+            style="background:#075e54; font-size:12px;"
+            onclick="refreshChat()">
+        🔄 Refresh
+    </button>
+</div>
+
+    <div id="chat-window"></div>
+    <div id="input-bar">
+        <input type="text" id="msg-input" placeholder="Type a message...">
+        <button class="btn" style="background: var(--wa-dark);" onclick="send()">Send</button>
+    </div>
+</div>
+
+<div id="bulk-modal">
+    <div class="modal-content">
+        <h3>Bulk Sender Setup</h3>
+        <input type="file" id="bulk_file">
+        <input type="text" id="bulk_phone_col" placeholder="Phone Column Name">
+        <select id="bulk_tpl">
+            {% for t in templates %}<option value="{{t}}">{{t}}</option>{% endfor %}
+        </select>
+        <div style="display:flex; gap:10px; margin-top:10px;">
+            <button class="btn" style="background: #888; flex:1" onclick="toggleModal(false)">Cancel</button>
+            <button class="btn" style="background: var(--wa-light); flex:1" onclick="startBulk()">Launch</button>
+        </div>
+    </div>
+</div>
+
+<div id="template-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:200;">
+    <div class="modal-content">
+        <h3>Add New Template</h3>
+
+        <input type="text" id="new_template_name" placeholder="Template Name">
+        <input type="file" id="new_template_image" accept="image/*">
+
+
+        <div style="display:flex; gap:10px; margin-top:10px;">
+            <button class="btn" style="background:#888; flex:1"
+                    onclick="toggleTemplateModal(false)">
+                Cancel
+            </button>
+            <button class="btn" style="background:#25d366; flex:1"
+                    onclick="addTemplate()">
+                Save
+            </button>
+        </div>
+    </div>
+</div>
+
+<div id="manage-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:300;">
+  <div class="modal-content" style="width:700px;">
+    <h3>Template Manager</h3>
+    <table id="tpl-table" style="width:100%; font-size:14px;"></table>
+    <button class="btn" style="background:#888" onclick="closeManager()">Close</button>
+  </div>
+</div>
+<div id="replace-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:400;">
+  <div class="modal-content">
+    <h3>Replace Template Image</h3>
+
+    <input type="file" id="replace-image-file" accept="image/*">
+
+    <div style="display:flex; gap:10px; margin-top:10px;">
+      <button class="btn" style="background:#888" onclick="closeReplace()">Cancel</button>
+      <button class="btn" style="background:#25d366" onclick="submitReplace()">Replace</button>
+    </div>
+  </div>
+</div>
+
+<div id="preview-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:500;">
+  <div class="modal-content" style="width:700px; max-height:80vh; overflow:auto;">
+    <h3>Preview recipients</h3>
+    <table id="preview-table"></table>
+    <button class="btn" style="background:#25d366" onclick="confirmBulk()">Confirm & Send</button>
+    <button class="btn" style="background:#888" onclick="closePreview()">Cancel</button>
+  </div>
+</div>
+<div id="bulk-history-modal"
+     style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:600;">
+  <div class="modal-content" style="width:800px; max-height:80vh; overflow:auto;">
+    <h3>Bulk Send History</h3>
+
+    <table id="bulk-runs-table" style="width:100%; font-size:14px;"></table>
+
+    <h4 style="margin-top:20px;">Recipients</h4>
+    <table id="bulk-run-details" style="width:100%; font-size:14px;"></table>
+
+    <button class="btn" style="background:#888" onclick="closeBulkHistory()">Close</button>
+  </div>
+</div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
+

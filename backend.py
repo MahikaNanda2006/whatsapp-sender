@@ -1,7 +1,12 @@
 import pandas as pd
 import math
-from templates import TEMPLATES
+
+from db import get_db
+from templates import get_template_for_sending
+
 from whatsapp_api import send_message
+
+
 
 def normalize_phone(value) -> str | None:
     """
@@ -61,25 +66,21 @@ def send_bulk_messages(
     excel_path: str,
     phone_column: str,
     template_name: str,
-    param_columns: list[str],
     log_callback=print
 ):
     sent = 0
     skipped = 0
     failed = 0
 
-    # Template validation
-    if template_name not in TEMPLATES:
-        log_callback("[ERROR] Unknown template")
+    template = get_template_for_sending(template_name)
+
+    if template is None:
+        log_callback("[ERROR] Template not found or inactive")
         return
 
-    expected_params = TEMPLATES[template_name]
-    if len(param_columns) != expected_params:
-        log_callback(
-            f"[ERROR] Template expects {expected_params} params, "
-            f"got {len(param_columns)}"
-        )
-        return
+    image_id = template["image_id"]
+    has_header_image = bool(image_id)
+
 
     # Load Excel
     try:
@@ -89,10 +90,9 @@ def send_bulk_messages(
         return
 
     # Column validation
-    for col in [phone_column] + param_columns:
-        if col not in df.columns:
-            log_callback(f"[ERROR] Missing column: {col}")
-            return
+    if phone_column not in df.columns:
+        log_callback(f"[ERROR] Missing column: {phone_column}")
+        return
 
     # Iterate rows
     for index, row in df.iterrows():
@@ -114,7 +114,7 @@ def send_bulk_messages(
             skipped += 1
             continue
 
-        # Parameter extraction
+        '''# Parameter extraction
         params = []
         missing_param = False
 
@@ -131,25 +131,50 @@ def send_bulk_messages(
 
         if missing_param:
             continue
-
+'''
         # Build payload
-        payload = {
-            "messaging_product": "whatsapp",
-            "to": phone,
-            "type": "template",
-            "template": {
+        
+        if has_header_image:
+            payload ={
+              "messaging_product": "whatsapp",
+              "to": phone,
+              "type": "template",
+              "template":
+              {
                 "name": template_name,
-                "language": {"code": "en"},
-                "components": [
-                    {
-                        "type": "body",
-                        "parameters": [
-                            {"type": "text", "text": p} for p in params
-                        ] if expected_params > 0 else []
-                    }
+                "language": { "code": "en" },
+                "components":
+                [
+                  {
+                    "type": "header",
+                    "parameters":
+                    [
+                      {
+                        "type": "image",
+                        "image":
+                        {
+                          "id": image_id
+                        }
+                      }
+                    ]
+                  }
                 ]
+              }
             }
-        }
+
+
+        else:
+            payload = {
+                "messaging_product": "whatsapp",
+                "to": phone,
+                "type": "template",
+                "template": {
+                    "name": template_name,
+                    "language": {"code": "en"},
+                    
+                }
+            }
+
 
         # Send message
         try:
@@ -167,3 +192,109 @@ def send_bulk_messages(
     log_callback(f"Sent: {sent}")
     log_callback(f"Skipped: {skipped}")
     log_callback(f"Failed: {failed}")
+
+    '''save_msg(
+    sender="ME",
+    body=f"[TEMPLATE] {template_name}",
+    mtype="sent",
+    chat_with=phone
+    )
+
+    
+'''
+def parse_excel_for_preview(excel_path: str, phone_column: str):
+    import pandas as pd
+
+    df = pd.read_excel(excel_path)
+
+    if phone_column not in df.columns:
+        raise ValueError(f"Missing column: {phone_column}")
+
+    rows = []
+
+    for index, row in df.iterrows():
+        row_num = index + 2
+        raw_phone = row[phone_column]
+
+        phone = normalize_phone(raw_phone)
+        valid = is_valid_phone(phone)
+
+        rows.append({
+            "row_number": row_num,
+            "raw_phone": None if pd.isna(raw_phone) else str(raw_phone),
+            "phone": phone,
+            "is_valid": valid
+        })
+
+    return rows
+
+def send_bulk_messages_from_rows(
+    rows,
+    template_name: str,
+    bulk_run_id: int,
+    log_callback=print
+):
+    
+    template = get_template_for_sending(template_name)
+    if not template:
+        log_callback("[ERROR] Template not found")
+        return
+
+    image_id = template["image_id"]
+    has_header_image = bool(image_id)
+
+    conn = get_db()
+
+    for r in rows:
+        phone = r["phone"]
+        row_num = r["row_number"]
+
+        if not phone:
+            log_callback(f"[SKIP] Row {row_num} — invalid phone")
+            continue
+
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": phone,
+            "type": "template",
+            "template": {
+                "name": template_name,
+                "language": {"code": "en"}
+            }
+        }
+
+        if has_header_image:
+            payload["template"]["components"] = [{
+                "type": "header",
+                "parameters": [{
+                    "type": "image",
+                    "image": {"id": image_id}
+                }]
+            }]
+
+        try:
+            send_message(payload)
+            log_callback(f"[OK] Sent to {phone}")
+            conn.execute(
+                """
+                INSERT INTO bulk_run_recipients
+                (bulk_run_id, row_number, phone, status)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (bulk_run_id, row_num, phone, "sent")
+            )
+            conn.commit()
+
+        except Exception as e:
+            log_callback(f"[FAIL] {phone} — {e}")
+            conn.execute(
+                """
+                INSERT INTO bulk_run_recipients
+                (bulk_run_id, row_number, phone, status, error)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (bulk_run_id, row_num, phone, "failed", str(e))
+            )
+            conn.commit()
+
+    conn.close()

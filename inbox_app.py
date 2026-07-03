@@ -1,45 +1,85 @@
 import os
 import threading
-import sqlite3
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, jsonify, render_template
+from flask_cors import CORS
+
 from werkzeug.utils import secure_filename
 
 # Import your existing modules
+from db import get_db
 from backend import send_bulk_messages
+from backend import parse_excel_for_preview
+from backend import send_bulk_messages_from_rows
 from whatsapp_api import send_message
-from templates import TEMPLATES
+from templates import (
+    add_template,
+    get_active_templates,
+    get_all_templates,
+    deactivate_template,
+    delete_template,
+    replace_template_image
+)
+
+from whatsapp_media import upload_image
 from config import VERIFY_TOKEN
 
 app = Flask(__name__)
+CORS(app)
 app.config['UPLOAD_FOLDER'] = 'uploads'
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
 
 
 # --- DATABASE LOGIC ---
-def get_db():
-    conn = sqlite3.connect('whatsapp_data.db', check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
+def init_bulk_tables():
+    conn = get_db()
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS bulk_runs (
+            id SERIAL PRIMARY KEY,
+            template_name TEXT,
+            filename TEXT,
+            started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS bulk_run_recipients (
+            id SERIAL PRIMARY KEY,
+            bulk_run_id INTEGER,
+            row_number INTEGER,
+            phone TEXT,
+            status TEXT,
+            error TEXT,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
 
 def init_db():
     conn = get_db()
-    conn.execute('''CREATE TABLE IF NOT EXISTS messages 
-                 (id INTEGER PRIMARY KEY AUTOINCREMENT, 
-                  sender_phone TEXT, 
-                  message_body TEXT, 
+    conn.execute('''CREATE TABLE IF NOT EXISTS messages
+                 (id SERIAL PRIMARY KEY,
+                  sender_phone TEXT,
+                  message_body TEXT,
                   msg_type TEXT, -- 'received', 'sent', 'log'
                   chat_with TEXT, -- The phone number this message belongs to
-                  timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)''')
+                  timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
     conn.commit()
+    conn.close()
 
 init_db()
+init_bulk_tables()
 
 def save_msg(sender, body, mtype, chat_with):
     conn = get_db()
-    conn.execute("INSERT INTO messages (sender_phone, message_body, msg_type, chat_with) VALUES (?, ?, ?, ?)", 
+    conn.execute("INSERT INTO messages (sender_phone, message_body, msg_type, chat_with) VALUES (%s, %s, %s, %s)",
                  (sender, body, mtype, chat_with))
     conn.commit()
+    conn.close()
 
 # --- WEBHOOK ---
 @app.route("/webhook", methods=["GET", "POST"])
@@ -65,13 +105,21 @@ def webhook():
 def get_contacts():
     conn = get_db()
     # Get unique phone numbers excluding system logs
-    rows = conn.execute("SELECT DISTINCT chat_with FROM messages WHERE chat_with NOT LIKE 'SYSTEM%' ORDER BY timestamp DESC").fetchall()
+    rows = conn.execute("""
+        SELECT chat_with, MAX(timestamp) AS last_ts
+        FROM messages
+        WHERE chat_with NOT LIKE 'SYSTEM%'
+        GROUP BY chat_with
+        ORDER BY last_ts DESC
+    """).fetchall()
+    conn.close()
     return jsonify([row['chat_with'] for row in rows])
 
 @app.route("/api/messages/<phone>")
 def get_chat(phone):
     conn = get_db()
-    rows = conn.execute("SELECT * FROM messages WHERE chat_with = ? ORDER BY timestamp ASC", (phone,)).fetchall()
+    rows = conn.execute("SELECT * FROM messages WHERE chat_with = %s ORDER BY timestamp ASC", (phone,)).fetchall()
+    conn.close()
     return jsonify([dict(r) for r in rows])
 
 @app.route("/reply", methods=["POST"])
@@ -84,167 +132,164 @@ def reply():
     save_msg("ME", text, "sent", phone)
     return jsonify({"status": "sent"})
 
-@app.route("/start-bulk", methods=["POST"])
+# --- BULK SENDER ---
+'''@app.route("/start-bulk", methods=["POST"])
 def start_bulk():
     file = request.files['file']
     filename = secure_filename(file.filename)
     filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
     file.save(filepath)
 
+    phone_column = request.form.get("phone_column")
+    template_name = request.form.get("template_name")
+    
+
     def run_in_background():
         send_bulk_messages(
             excel_path=filepath,
-            phone_column=request.form.get("phone_column"),
-            template_name=request.form.get("template_name"),
-            param_columns=[c.strip() for c in request.form.get("param_columns", "").split(",") if c.strip()],
+            phone_column=phone_column,
+            template_name=template_name,
             log_callback=lambda m: save_msg("SYSTEM", m, "log", "SYSTEM-BULK")
         )
+
     threading.Thread(target=run_in_background).start()
     return jsonify({"status": "Bulk started"})
+'''
+@app.route("/add-template", methods=["POST"])
+def add_new_template():
+    template_name = request.form.get("template_name")
+
+    if not template_name:
+        return jsonify({"error": "Template name required"}), 400
+
+    image_id = None
+    image_filename = None
+
+    if "image" in request.files:
+        file = request.files["image"]
+        if file and file.filename:
+            image_filename = secure_filename(file.filename)
+            path = os.path.join(app.config['UPLOAD_FOLDER'], image_filename)
+            file.save(path)
+            image_id = upload_image(path)
+
+    success = add_template(template_name, image_id, image_filename)
+
+    if not success:
+        return jsonify({"error": "Template already exists"}), 400
+
+    return jsonify({"status": "ok"})
+
+
+
+
 
 @app.route("/")
 def index():
-    return render_template_string(HTML_UI, templates=TEMPLATES.keys())
+    templates = [t["template_name"] for t in get_active_templates()]
+    return render_template("index.html", templates=templates)
+@app.route("/templates")
+def list_templates():
+    return jsonify(get_all_templates())
 
-HTML_UI = """
-<!DOCTYPE html>
-<html>
-<head>
-    <title>WhatsApp Suite 2026</title>
-    <style>
-        :root { --wa-dark: #075e54; --wa-light: #25d366; --wa-bg: #e5ddd5; }
-        body { font-family: 'Segoe UI', sans-serif; margin: 0; display: flex; height: 100vh; background: #f0f2f5; }
-        
-        /* Sidebar Styles */
-        #sidebar { width: 300px; background: white; border-right: 1px solid #ddd; display: flex; flex-direction: column; }
-        #sb-header { background: #f0f2f5; padding: 15px; border-bottom: 1px solid #ddd; }
-        #contact-list { flex: 1; overflow-y: auto; }
-        .contact-item { padding: 15px; border-bottom: 1px solid #eee; cursor: pointer; transition: 0.2s; }
-        .contact-item:hover { background: #f5f5f5; }
-        .contact-item.active { background: #ebebeb; border-left: 5px solid var(--wa-dark); }
 
-        /* Main Chat Area */
-        #main { flex: 1; display: flex; flex-direction: column; background: var(--wa-bg); }
-        #chat-header { background: #ededed; padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #ddd; }
-        #chat-window { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; }
-        
-        .bubble { margin: 5px 0; padding: 8px 12px; border-radius: 8px; max-width: 70%; font-size: 14px; position: relative; }
-        .received { background: white; align-self: flex-start; }
-        .sent { background: #dcf8c6; align-self: flex-end; }
-        
-        #input-bar { background: #f0f2f5; padding: 10px; display: flex; gap: 10px; }
-        input[type="text"] { flex: 1; padding: 10px; border: 1px solid #ddd; border-radius: 20px; outline: none; }
-        
-        /* Modal Styles */
-        #bulk-modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 100; justify-content: center; align-items: center; }
-        .modal-content { background: white; padding: 25px; border-radius: 10px; width: 400px; display: flex; flex-direction: column; gap: 10px; }
-        .btn { padding: 10px 15px; border: none; border-radius: 5px; color: white; cursor: pointer; font-weight: bold; }
-    </style>
-</head>
-<body>
+@app.route("/templates/deactivate", methods=["POST"])
+def deactivate():
+    name = request.json.get("template_name")
+    deactivate_template(name)
+    return jsonify({"status": "deactivated"})
 
-<div id="sidebar">
-    <div id="sb-header">
-        <button class="btn" style="background: var(--wa-dark); width: 100%;" onclick="toggleModal(true)">🚀 Bulk Send Options</button>
-    </div>
-    <div id="contact-list"></div>
-</div>
 
-<div id="main">
-    <div id="chat-header">
-        <strong id="active-contact-name">Select a contact</strong>
-    </div>
-    <div id="chat-window"></div>
-    <div id="input-bar">
-        <input type="text" id="msg-input" placeholder="Type a message...">
-        <button class="btn" style="background: var(--wa-dark);" onclick="send()">Send</button>
-    </div>
-</div>
+@app.route("/templates/delete", methods=["POST"])
+def delete():
+    name = request.json.get("template_name")
+    delete_template(name)
+    return jsonify({"status": "deleted"})
 
-<div id="bulk-modal">
-    <div class="modal-content">
-        <h3>Bulk Sender Setup</h3>
-        <input type="file" id="bulk_file">
-        <input type="text" id="bulk_phone_col" placeholder="Phone Column Name">
-        <select id="bulk_tpl">
-            {% for t in templates %}<option value="{{t}}">{{t}}</option>{% endfor %}
-        </select>
-        <input type="text" id="bulk_params" placeholder="Param Columns (comma separated)">
-        <div style="display:flex; gap:10px; margin-top:10px;">
-            <button class="btn" style="background: #888; flex:1" onclick="toggleModal(false)">Cancel</button>
-            <button class="btn" style="background: var(--wa-light); flex:1" onclick="startBulk()">Launch</button>
-        </div>
-    </div>
-</div>
 
-<script>
-    let activeContact = null;
+@app.route("/templates/replace-image", methods=["POST"])
+def replace_image():
+    name = request.form.get("template_name")
+    file = request.files.get("image")
 
-    async function loadContacts() {
-        const res = await fetch('/api/contacts');
-        const contacts = await res.json();
-        const list = document.getElementById('contact-list');
-        list.innerHTML = contacts.map(c => `
-            <div class="contact-item ${c === activeContact ? 'active' : ''}" onclick="selectContact('${c}')">
-                <strong>${c}</strong>
-            </div>
-        `).join('');
-    }
+    if not file or not name:
+        return jsonify({"error": "Invalid request"}), 400
 
-    async function selectContact(phone) {
-        activeContact = phone;
-        document.getElementById('active-contact-name').innerText = phone;
-        loadContacts();
-        loadMessages();
-    }
+    filename = secure_filename(file.filename)
+    path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+    file.save(path)
 
-    async function loadMessages() {
-        if(!activeContact) return;
-        const res = await fetch('/api/messages/' + activeContact);
-        const msgs = await res.json();
-        const win = document.getElementById('chat-window');
-        win.innerHTML = msgs.map(m => `
-            <div class="bubble ${m.msg_type}">
-                ${m.message_body}
-                <div style="font-size:10px; color:#999; text-align:right;">${m.timestamp.split(' ')[1]}</div>
-            </div>
-        `).join('');
-        win.scrollTop = win.scrollHeight;
-    }
+    image_id = upload_image(path)
+    replace_template_image(name, image_id, filename)
 
-    async function send() {
-        const text = document.getElementById('msg-input').value;
-        if(!activeContact || !text) return;
-        await fetch('/reply', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({phone: activeContact, text: text})
-        });
-        document.getElementById('msg-input').value = '';
-        loadMessages();
-    }
+    return jsonify({"status": "replaced"})
 
-    function toggleModal(show) { document.getElementById('bulk-modal').style.display = show ? 'flex' : 'none'; }
+@app.route("/preview-bulk", methods=["POST"])
+def preview_bulk():
+    file = request.files['file']
+    phone_column = request.form.get("phone_column")
 
-    async function startBulk() {
-        const formData = new FormData();
-        formData.append('file', document.getElementById('bulk_file').files[0]);
-        formData.append('phone_column', document.getElementById('bulk_phone_col').value);
-        formData.append('template_name', document.getElementById('bulk_tpl').value);
-        formData.append('param_columns', document.getElementById('bulk_params').value);
-        
-        const res = await fetch('/start-bulk', { method: 'POST', body: formData });
-        alert((await res.json()).status);
-        toggleModal(false);
-    }
+    filename = secure_filename(file.filename)
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+    file.save(filepath)
 
-    setInterval(() => { loadContacts(); loadMessages(); }, 3000);
-    loadContacts();
-</script>
-</body>
-</html>
+    try:
+        rows = parse_excel_for_preview(filepath, phone_column)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
 
-"""
+    return jsonify({
+        "filename": filename,
+        "rows": rows
+    })
+@app.route("/confirm-bulk", methods=["POST"])
+def confirm_bulk():
+    data = request.get_json()
+
+    template_name = data["template_name"]
+    filename = data["filename"]
+    rows = data["rows"]
+
+    conn = get_db()
+    cur = conn.execute(
+        "INSERT INTO bulk_runs (template_name, filename) VALUES (%s, %s) RETURNING id",
+        (template_name, filename)
+    )
+
+    bulk_run_id = cur.fetchone()["id"]
+    conn.commit()
+    conn.close()
+
+
+    threading.Thread(target=lambda: send_bulk_messages_from_rows(
+        rows,
+        template_name,
+        bulk_run_id=bulk_run_id,
+        log_callback=lambda m: save_msg("SYSTEM", m, "log", "SYSTEM-BULK")
+    )).start()
+
+
+    return jsonify({"status": "Bulk sending started"})
+@app.route("/api/bulk-runs")
+def get_bulk_runs():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM bulk_runs ORDER BY started_at DESC").fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows])
+@app.route("/api/bulk-runs/<int:run_id>")
+def get_bulk_run_details(run_id):
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM bulk_run_recipients WHERE bulk_run_id = %s",
+        (run_id,)
+    ).fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows])
+
+
+
+
 
 if __name__ == "__main__":
-    app.run(port=5000, debug=True)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)

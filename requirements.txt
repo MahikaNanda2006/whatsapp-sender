@@ -1,3 +1,8 @@
 requests
 pandas
 openpyxl
+flask
+werkzeug
+gunicorn
+flask-cors
+psycopg2-binary

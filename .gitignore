@@ -1,6 +1,8 @@
-config.py
 contacts.xlsx
 ngrok.txt
 Send_Messages.py
 System_User_Token.txt
 whatsapp_data.db
+__pycache__/
+uploads/
+*.zip
