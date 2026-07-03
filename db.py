@@ -2,8 +2,15 @@
 import os
 import psycopg2
 import psycopg2.extras
+import psycopg2.pool
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
+
+# Capped at 5 connections so this process can never exhaust the free-tier
+# Postgres connection limit, even if a call site forgets to close a conn.
+_pool = psycopg2.pool.SimpleConnectionPool(
+    1, 5, dsn=DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor
+)
 
 
 class ConnWrapper:
@@ -21,9 +28,13 @@ class ConnWrapper:
         self._conn.commit()
 
     def close(self):
-        self._conn.close()
+        # Reused connections must go back to the pool clean, otherwise a
+        # failed query (e.g. IntegrityError) leaves the next borrower stuck
+        # in an aborted transaction.
+        self._conn.rollback()
+        _pool.putconn(self._conn)
 
 
 def get_db():
-    conn = psycopg2.connect(DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor)
+    conn = _pool.getconn()
     return ConnWrapper(conn)
