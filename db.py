@@ -25,9 +25,15 @@ class ConnWrapper:
     def __init__(self, conn):
         self._conn = conn
 
-    def execute(self, query, params=()):
+    def execute(self, query, params=None):
         cur = self._conn.cursor()
-        cur.execute(query, params)
+        # psycopg2 runs %-style substitution whenever params is passed, even
+        # an empty tuple - which breaks queries with a literal % (e.g. a
+        # LIKE 'SYSTEM%' pattern) that have no real placeholders.
+        if params:
+            cur.execute(query, params)
+        else:
+            cur.execute(query)
         return cur
 
     def commit(self):
